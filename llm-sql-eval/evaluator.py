@@ -1,87 +1,81 @@
 """
-evaluator.py - evaluation logic, separate from orchestration (main.py).
+evaluator.py - scoring logic, separate from orchestration (main.py).
 
-EXECUTION ACCURACY, VALUE-ONLY comparison with FLEXIBLE COLUMN COUNT (Path A):
-compares the DATA in the result sets, ignores column names, AND tolerates the
-model returning an EXTRA count column (or one FEWER) than the gold.
-
-Why flexible column count:
-  For "who scored the most?" some models return just the name, others return
-  name + count. Both are correct. So instead of requiring identical shape, we
-  check whether the smaller result set's columns appear (by value) as a subset
-  within the larger one, row by row.
-
-  - numbers compared numerically (24395 == 24395.0), float noise tolerated
-  - row order ignored by default; order_sensitive=True preserves it
+EXECUTION ACCURACY: compares the DATA in the two results and ignores column names.
+  - Numbers: whole-number references must match exactly. Decimal references also
+    accept an answer rounded to 2 decimals (80.06 matches 80.0623).
+  - Columns: one extra or one missing column is tolerated, because "who scored the
+    most?" can fairly be answered with the name only or with name + count.
+  - Row order is ignored unless order_sensitive=True.
+  - accept_any_row=True is for ties: the reference lists every tied row, and the
+    answer may return any one or more of them.
 """
+import math
 
-import pandas as pd
+ROUNDING = 0.005 + 1e-9  # largest error made by rounding to 2 decimals
 
 
-def _canon_cell(v):
-    if v is None or (isinstance(v, float) and pd.isna(v)):
-        return "∅"
+def _is_null(v):
+    return v is None or (isinstance(v, float) and math.isnan(v))
+
+
+def _number(v):
+    """Return v as a float if it is numeric (or numeric text), otherwise None."""
     if isinstance(v, bool):
-        return f"str:{v}"
-    if isinstance(v, (int, float)):
-        f = float(v)
-        return f"num:{int(f)}" if f.is_integer() else f"num:{round(f, 4)}"
-    s = str(v).strip()
+        return None
     try:
-        f = float(s)
-        return f"num:{int(f)}" if f.is_integer() else f"num:{round(f, 4)}"
-    except ValueError:
-        return f"str:{s}"
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
-def _rows_as_sets(df):
-    """Each row becomes a frozenset of canonical cell values (column-position agnostic)."""
-    return [frozenset(_canon_cell(v) for v in row) for row in df.values.tolist()]
+def _cells_match(gold, gen):
+    if _is_null(gold) or _is_null(gen):
+        return _is_null(gold) and _is_null(gen)
+    a, b = _number(gold), _number(gen)
+    if a is not None and b is not None:
+        return abs(a - b) <= (1e-6 if a.is_integer() else ROUNDING)
+    return str(gold).strip() == str(gen).strip()
 
 
-def _rows_as_tuples(df, order_sensitive):
-    rows = [tuple(_canon_cell(v) for v in row) for row in df.values.tolist()]
-    return rows if order_sensitive else sorted(rows)
+def _rows_match(gold, gen):
+    if len(gold) == len(gen):
+        return all(_cells_match(a, b) for a, b in zip(gold, gen))
+    if len(gold) < len(gen):
+        return all(any(_cells_match(a, b) for b in gen) for a in gold)
+    return all(any(_cells_match(a, b) for a in gold) for b in gen)
 
 
-def compare_dataframes(gold_df, generated_df, order_sensitive=False):
-    gold_df = gold_df.copy()
-    generated_df = generated_df.copy()
+def compare_dataframes(gold_df, generated_df, order_sensitive=False, accept_any_row=False):
+    gold, gen = gold_df.values.tolist(), generated_df.values.tolist()
 
-    # rows must match in count
-    if len(gold_df) != len(generated_df):
+    if generated_df.shape[1] == 0 or abs(gold_df.shape[1] - generated_df.shape[1]) > 1:
+        return False
+    if accept_any_row:
+        if not 1 <= len(gen) <= len(gold):
+            return False
+    elif len(gen) != len(gold):
         return False
 
-    gcols = gold_df.shape[1]
-    xcols = generated_df.shape[1]
+    if order_sensitive:
+        return all(_rows_match(a, b) for a, b in zip(gold, gen))
 
-    # ---- SAME column count: strict value comparison ----
-    if gcols == xcols:
-        return _rows_as_tuples(gold_df, order_sensitive) == _rows_as_tuples(generated_df, order_sensitive)
-
-    # ---- DIFFERENT column count (Path A leniency) ----
-    # Allow a difference of exactly ONE column (model added/omitted the count).
-    if abs(gcols - xcols) != 1:
-        return False
-
-    # Identify the smaller (fewer columns) and larger result.
-    small, large = (gold_df, generated_df) if gcols < xcols else (generated_df, gold_df)
-
-    small_rows = _rows_as_sets(small)
-    large_rows = _rows_as_sets(large)
-    if not order_sensitive:
-        small_rows = sorted(small_rows, key=lambda s: sorted(s))
-        large_rows = sorted(large_rows, key=lambda s: sorted(s))
-
-    # every small-row's values must be a subset of the aligned large-row's values
-    return all(s.issubset(l) for s, l in zip(small_rows, large_rows))
+    # Pair every generated row with a different reference row.
+    remaining = list(gold)
+    for row in gen:
+        hit = next((i for i, g in enumerate(remaining) if _rows_match(g, row)), None)
+        if hit is None:
+            return False
+        remaining.pop(hit)
+    return True
 
 
-def evaluate_one(gold_df, generated_df, order_sensitive=False):
+def evaluate_one(gold_df, generated_df, order_sensitive=False, accept_any_row=False):
     if generated_df is None:
         return {"correct": False, "reason": "sql_error"}
     try:
-        ok = compare_dataframes(gold_df, generated_df, order_sensitive)
+        ok = compare_dataframes(gold_df, generated_df, order_sensitive, accept_any_row)
         return {"correct": ok, "reason": "match" if ok else "mismatch"}
     except Exception as e:
         return {"correct": False, "reason": f"compare_error: {e}"}

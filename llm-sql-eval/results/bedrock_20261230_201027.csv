@@ -1,0 +1,325 @@
+model,id,difficulty,correct,reason,finish_reason,seconds,tokens_in,tokens_out,cost_usd,error,sql
+Gemma 4 31B,1,hard,True,match,stop,6.14,806,29,0.00012444000000000002,,SELECT CAST(SUM(total_runs) AS REAL) / (SELECT COUNT(*) FROM matches) FROM deliveries
+Gemma 4 31B,2,hard,True,match,stop,2.08,819,101,0.00015506,,"SELECT
+  batter,
+  CAST(SUM(CASE WHEN batsman_runs = 4 OR batsman_runs = 6 THEN batsman_runs ELSE 0 END) AS FLOAT) * 100 / SUM(batsman_runs) AS boundary_percentage
+FROM deliveries
+GROUP BY
+  batter
+HAVING
+  SUM(batsman_runs) >= 500
+ORDER BY
+  boundary_percentage DESC
+LIMIT 1"
+Gemma 4 31B,3,hard,True,match,stop,3.91,797,33,0.00012478,,SELECT COUNT(*) FROM (SELECT batter FROM deliveries GROUP BY batter HAVING SUM(batsman_runs) >= 1000)
+Gemma 4 31B,4,hard,True,match,stop,2.05,802,61,0.00013668,,"SELECT bowler, COUNT(*) AS legal_deliveries_count
+FROM deliveries
+WHERE extras_type NOT IN ('wides', 'noballs') OR extras_type IS NULL
+GROUP BY bowler
+ORDER BY legal_deliveries_count DESC
+LIMIT 1"
+Gemma 4 31B,5,hard,True,match,stop,0.89,800,43,0.00012920000000000002,,"SELECT batter, SUM(batsman_runs) AS total_runs
+FROM deliveries
+GROUP BY match_id, batter
+ORDER BY total_runs DESC
+LIMIT 1"
+Gemma 4 31B,6,hard,False,mismatch,stop,1.33,828,93,0.00015312,,"SELECT
+  T1.winner,
+  COUNT(*) AS wins
+FROM matches AS T1
+JOIN deliveries AS T2
+  ON T1.id = T2.match_id
+WHERE
+  T2.inning = 1
+  AND T1.winner != T2.batting_team
+GROUP BY
+  T1.winner
+ORDER BY
+  wins DESC
+LIMIT 1"
+Gemma 4 31B,7,hard,True,match,stop,2.33,802,24,0.00012188000000000002,,SELECT SUM(total_runs) FROM deliveries WHERE over BETWEEN 0 AND 5
+Gemma 4 31B,8,hard,True,match,stop,1.0,807,52,0.00013378,,"SELECT batter, SUM(batsman_runs) AS total_runs
+FROM deliveries
+WHERE over >= 15 AND over <= 19
+GROUP BY batter
+ORDER BY total_runs DESC
+LIMIT 1"
+Gemma 4 31B,9,brutal,False,mismatch,stop,51.01,828,97,0.00015472000000000004,,"SELECT
+  batter,
+  CAST(SUM(batsman_runs) AS REAL) * 100.0 / SUM(CASE WHEN extras_type != 'wides' THEN 1 ELSE 0 END) AS strike_rate
+FROM deliveries
+GROUP BY
+  batter
+HAVING
+  SUM(batsman_runs) >= 300
+ORDER BY
+  strike_rate DESC
+LIMIT 1"
+Gemma 4 31B,10,brutal,False,mismatch,stop,2.17,847,151,0.00017898000000000002,,"SELECT
+  bowler,
+  CAST(SUM(total_runs - CASE WHEN extras_type = 'byes' THEN extra_runs ELSE 0 END - CASE WHEN extras_type = 'legbyes' THEN extra_runs ELSE 0 END) AS REAL) / (COUNT(CASE WHEN extras_type NOT IN ('wides', 'noballs') THEN 1 END) * 6.0) AS economy
+FROM deliveries
+GROUP BY
+  bowler
+HAVING
+  COUNT(CASE WHEN extras_type NOT IN ('wides', 'noballs') THEN 1 END) >= 1000
+ORDER BY
+  economy ASC
+LIMIT 1"
+Gemma 4 31B,11,brutal,False,mismatch,stop,1.23,847,114,0.00016418000000000002,,"SELECT
+  bowler,
+  CAST(SUM(CASE WHEN extras_type IN ('wides', 'noballs') THEN total_runs ELSE batsman_runs END) AS REAL) / SUM(is_wicket) AS bowling_average
+FROM deliveries
+WHERE dismissal_kind NOT IN ('run out', 'retired hurt', 'retired out', 'obstructing the field')
+GROUP BY bowler
+HAVING SUM(is_wicket) >= 30
+ORDER BY bowling_average ASC
+LIMIT 1"
+Gemma 4 31B,12,brutal,False,sql_error,stop,2.81,808,315,0.00023912,"team,
+  SUM(T2.total_runs) AS total_runs
+FROM matches AS T1
+JOIN deliveries AS T2
+  ON T1.id = T2.match_id
+GROUP BY
+  T1.season,
+  T2.batting_team
+WINDOW w AS (PARTITION BY T1.season ORDER BY SUM(T2.total_runs) DESC)
+QUALIFY ROW_NUMBER() OVER w = 1
+ORDER BY
+  T1.season': near ""QUALIFY"": syntax error","SELECT
+  T1.season,
+  T2.batting_team,
+  SUM(T2.total_runs) AS total_runs
+FROM matches AS T1
+JOIN deliveries AS T2
+  ON T1.id = T2.match_id
+GROUP BY
+  T1.season,
+  T2.batting_team
+WINDOW w AS (PARTITION BY T1.season ORDER BY SUM(T2.total_runs) DESC)
+QUALIFY ROW_NUMBER() OVER w = 1
+ORDER BY
+  T1.season"
+Gemma 4 31B,13,brutal,True,match,stop,1.11,815,78,0.0001453,,"SELECT
+  batter,
+  CAST(SUM(batsman_runs) AS REAL) / COUNT(DISTINCT match_id) AS average_runs
+FROM deliveries
+GROUP BY
+  batter
+HAVING
+  COUNT(DISTINCT match_id) >= 30
+ORDER BY
+  average_runs DESC
+LIMIT 1"
+Gemma 4 31B,14,brutal,True,match,stop,2.38,812,104,0.00015528,,"SELECT
+  T1.winner,
+  SUM(T2.total_runs) AS total_runs
+FROM matches AS T1
+JOIN deliveries AS T2
+  ON T1.id = T2.match_id
+WHERE
+  T2.inning = 2
+  AND T1.winner = T2.batting_team
+GROUP BY
+  T1.id
+ORDER BY
+  total_runs DESC
+LIMIT 1"
+Gemma 4 31B,15,brutal,True,match,stop,1.94,823,88,0.00015042,,"SELECT
+  bowler,
+  COUNT(*)
+FROM deliveries
+WHERE
+  over BETWEEN 15 AND 19
+  AND is_wicket = 1
+  AND dismissal_kind NOT IN ('run out', 'retired hurt', 'retired out', 'obstructing the field')
+GROUP BY
+  bowler
+ORDER BY
+  COUNT(*) DESC
+LIMIT 1"
+Gemma 4 31B,16,brutal,True,match,stop,0.97,826,57,0.00013844000000000004,,"SELECT batter, COUNT(*) AS balls_faced
+FROM deliveries
+WHERE batter NOT IN (SELECT DISTINCT player_dismissed FROM deliveries WHERE player_dismissed IS NOT NULL)
+GROUP BY batter
+ORDER BY balls_faced DESC
+LIMIT 1"
+Gemma 4 31B,17,brutal,True,match,stop,1.11,806,52,0.00013364000000000003,,"SELECT 
+  CAST(COUNT(CASE WHEN toss_decision = 'field' AND winner = toss_winner THEN 1 END) AS REAL) * 100.0 / COUNT(*) 
+FROM matches"
+Gemma 4 31B,18,brutal,False,mismatch,stop,1.12,814,76,0.00014436,,"SELECT winner, CAST(COUNT(CASE WHEN winner IS NOT NULL THEN 1 END) AS FLOAT) * 100 / COUNT(*) AS win_percentage
+FROM matches
+WHERE season = '2023'
+GROUP BY winner
+HAVING COUNT(*) >= 5
+ORDER BY win_percentage DESC
+LIMIT 1"
+Gemma 4 31B,19,brutal,True,match,stop,1.12,827,74,0.00014538000000000002,,"SELECT bowler, batter, COUNT(*) AS dismissal_count
+FROM deliveries
+WHERE is_wicket = 1 
+  AND dismissal_kind NOT IN ('run out', 'retired hurt', 'retired out', 'obstructing the field')
+GROUP BY bowler, batter
+ORDER BY dismissal_count DESC
+LIMIT 1"
+Gemma 4 31B,20,brutal,True,match,stop,1.17,807,148,0.00017218,,"SELECT
+  AVG(first_innings_total)
+FROM
+  (
+    SELECT
+      d.match_id,
+      SUM(d.total_runs) AS first_innings_total
+    FROM
+      deliveries d
+      JOIN matches m ON d.match_id = m.id
+    WHERE
+      d.inning = 1
+      AND m.winner = (
+        SELECT
+          batting_team
+        FROM
+          deliveries
+        WHERE
+          match_id = m.id
+          AND inning = 2
+        LIMIT 1
+      )
+    GROUP BY
+      d.match_id
+  )"
+Gemma 4 31B,21,expert,False,sql_error,stop,3.0,856,376,0.00027024,"
+),
+StreakLengths AS (
+    SELECT 
+        team, 
+        season, 
+        COUNT(*) as streak_length
+    FROM GroupedStreaks
+    WHERE won = 1
+    GROUP BY team, season, streak_id
+)
+SELECT team, season, streak_length 
+FROM StreakLengths 
+ORDER BY streak_length DESC 
+LIMIT 1': near ""as"": syntax error","WITH TeamMatches AS (
+    SELECT 
+        CASE WHEN team1 = winner THEN team1 ELSE CASE WHEN team2 = winner THEN team2 ELSE NULL END as winning_team,
+        CASE WHEN team1 = winner OR team2 = winner THEN 1 ELSE 0 END as is_win,
+        season,
+        date,
+        team1,
+        team2
+    FROM matches
+),
+TeamSeasonGames AS (
+    SELECT 
+        t.team, 
+        t.season, 
+        t.date, 
+        CASE WHEN m.winner = t.team THEN 1 ELSE 0 END as won
+    FROM (
+        SELECT team1 as team, season, date FROM matches
+        UNION ALL
+        SELECT team2 as team, season, date FROM matches
+    ) t
+    JOIN matches m ON t.date = m.date AND (t.team = m.team1 OR t.team = m.team2)
+),
+GroupedStreaks AS (
+    SELECT 
+        team, 
+        season, 
+        won, 
+        ROW_NUMBER() OVER (PARTITION BY team, season ORDER BY date) - 
+        ROW_NUMBER() OVER (PARTITION BY team, season, won ORDER BY date) as streak_id
+    FROM TeamSeasonGames
+),
+StreakLengths AS (
+    SELECT 
+        team, 
+        season, 
+        COUNT(*) as streak_length
+    FROM GroupedStreaks
+    WHERE won = 1
+    GROUP BY team, season, streak_id
+)
+SELECT team, season, streak_length 
+FROM StreakLengths 
+ORDER BY streak_length DESC 
+LIMIT 1"
+Gemma 4 31B,22,expert,True,match,stop,3.06,856,376,0.00027024,,"SELECT 
+    CASE WHEN batter < non_striker THEN batter ELSE non_striker END AS player1,
+    CASE WHEN batter < non_striker THEN non_striker ELSE batter END AS player2,
+    SUM(total_runs) AS total_partnership_runs
+FROM deliveries
+GROUP BY match_id, inning, player1, player2
+ORDER BY total_partnership_runs DESC
+LIMIT 1"
+Gemma 4 31B,23,expert,False,mismatch,stop,3.39,855,428,0.0002909,,"SELECT
+  COUNT(*)
+FROM (
+  SELECT
+    match_id,
+    bowler,
+    `over`
+  FROM deliveries
+  WHERE
+    inning IN (1, 2)
+  GROUP BY
+    match_id,
+    bowler,
+    `over`
+  HAVING
+    SUM(CASE WHEN extras_type IN ('wides', 'noballs') THEN 1 ELSE 0 END) < 6 -- This is a simplification, but the core requirement is 6 legal balls
+    AND SUM(CASE WHEN extras_type NOT IN ('wides', 'noballs') THEN 1 ELSE 0 END) >= 6
+    AND SUM(CASE WHEN extras_type NOT IN ('byes', 'legbyes') THEN batsman_runs + CASE WHEN extras_type IN ('wides', 'noballs') THEN extra_runs ELSE 0 END ELSE 0 END) = 0
+)"
+Gemma 4 31B,24,expert,True,match,stop,3.56,852,199,0.00019888000000000002,,"WITH BatterMatchRuns AS (
+    SELECT 
+        d.batter, 
+        m.id, 
+        m.date, 
+        SUM(d.batsman_runs) as match_runs
+    FROM deliveries d
+    JOIN matches m ON d.match_id = m.id
+    GROUP BY d.batter, m.id
+),
+RunningTotals AS (
+    SELECT 
+        batter, 
+        id, 
+        SUM(match_runs) OVER (PARTITION BY batter ORDER BY date, id) as cumulative_runs,
+        ROW_NUMBER() OVER (PARTITION BY batter ORDER BY date, id) as match_count
+    FROM BatterMatchRuns
+)
+SELECT 
+    batter, 
+    match_count
+FROM RunningTotals
+WHERE cumulative_runs >= 1000
+ORDER BY match_count ASC
+LIMIT 1"
+Gemma 4 31B,25,expert,True,match,stop,2.84,832,224,0.00020608000000000003,,"WITH SeasonRuns AS (
+    SELECT 
+        m.season, 
+        d.batter, 
+        SUM(d.batsman_runs) AS total_runs
+    FROM matches m
+    JOIN deliveries d ON m.id = d.match_id
+    GROUP BY m.season, d.batter
+),
+RankedRuns AS (
+    SELECT 
+        season, 
+        batter, 
+        total_runs,
+        RANK() OVER (PARTITION BY season ORDER BY total_runs DESC) as rank
+    FROM SeasonRuns
+)
+SELECT 
+    r1.season, 
+    r1.batter, 
+    r1.total_runs, 
+    (r1.total_runs - r2.total_runs) AS lead
+FROM RankedRuns r1
+JOIN RankedRuns r2 ON r1.season = r2.season AND r2.rank = 2
+WHERE r1.rank = 1
+ORDER BY r1.season"

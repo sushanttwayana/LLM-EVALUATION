@@ -1,66 +1,53 @@
 """
-main.py - controls the entire eval flow (ChatOpenRouter version).
+main.py - runs the text-to-SQL evaluation on Amazon Bedrock.
 
 For each model:
-  1. load the model (via OpenRouter, through ChatOpenRouter)
-  2. run the golden dataset (generate SQL for each question)
-  3. run the generated SQL on the DB (get a result)
-  4. evaluate (compare to gold, using evaluator.py)
-  5. log the score
+  1. ask it for SQL for every question in golden_dataset.csv
+  2. run that SQL on the database (read-only)
+  3. compare the result with the reference (evaluator.py)
+  4. save the row straight away, so an interrupted run loses nothing
 
-Files it depends on:
-  - schema.sql             (the schema, for the prompt)
-  - golden_dataset.csv     (questions + gold_sql + order_sensitive)
-  - model_openrouter_slug.py  (the 5 models under test -> MODELS)
-  - evaluator.py           (the comparison logic)
+Usage:
+  pip install -r requirements.txt
+  python main.py                          all models in .env, all questions
+  python main.py --limit 2                quick check with the first 2 questions
+  python main.py --model qwen             only models whose name contains "qwen"
+  python main.py --resume results/X.csv   continue an interrupted run
 
-Setup:
-  pip install langchain-openrouter python-dotenv pandas
-  .env file with:  OPENROUTER_API_KEY=sk-or-...
+Each run writes a new file: results/bedrock_<date>_<time>.csv
 """
-
-import os
-import re
+import argparse
 import json
+import re
 import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
 import pandas as pd
-from dotenv import load_dotenv
 
-from langchain_openrouter import ChatOpenRouter
-from langchain_core.messages import SystemMessage, HumanMessage
-
-from model_openrouter_slug import MODELS
+from bedrock_models import LIMIT, SpendLimitReached, ask, make_client, models_from_env, month_spend
 from evaluator import evaluate_one
 
-# ---------- CONFIG ----------
-load_dotenv()
-API_KEY = os.getenv("OPENROUTER_API_KEY")
+HERE = Path(__file__).resolve().parent
+DB_PATH = HERE / "ipl_2021_2024.db"
+SCHEMA_PATH = HERE / "schema.sql"
+GOLDEN_PATH = HERE / "golden_dataset.csv"
+RESULTS_DIR = HERE / "results"
+SQL_TIMEOUT_S = 30
 
-DB_PATH = "ipl_2021_2024.db"
-SCHEMA_PATH = "schema.sql"
-GOLDEN_PATH = "golden_dataset.csv"
-RESULTS_PATH = "eval_results.csv"
-# ----------------------------
+COLUMNS = ["model", "id", "difficulty", "correct", "reason", "finish_reason", "seconds",
+           "tokens_in", "tokens_out", "cost_usd", "error", "sql"]
 
+SYSTEM_MSG = (
+    "You are a text-to-SQL generator. Given a database schema and a question, "
+    "return a single SQL query that answers it. Use SQLite syntax. "
+    "Return only the SQL query."
+)
 
-# ---------- helpers ----------
-def load_schema():
-    with open(SCHEMA_PATH, encoding="utf-8") as f:
-        return f.read().strip()
-
-
-def load_golden():
-    return pd.read_csv(GOLDEN_PATH)
-
-
-def make_llm(slug):
-    """Create a ChatOpenRouter model for one OpenRouter slug."""
-    return ChatOpenRouter(
-        model=slug,
-        openrouter_api_key=API_KEY,
-        temperature=0,
-        max_tokens=800,          # keep low: SQL is short, avoids credit-reservation error
-    )
+_write_lock = threading.Lock()
 
 
 def clean_sql(raw):
@@ -78,104 +65,142 @@ def clean_sql(raw):
     return text.strip().strip("`").rstrip(";").strip("`").strip()
 
 
-def generate_sql(question, schema, llm):
-    """Ask one model for SQL via ChatOpenRouter. Returns cleaned SQL string."""
-    system_msg = (
-        "You are a text-to-SQL generator. Given a database schema and a question, "
-        "return a single SQL query that answers it. Use SQLite syntax. "
-        "Return only the SQL query."
-    )
-    user_msg = f"Schema:\n{schema}\n\nQuestion: {question}\n\nSQL:"
-
-    response = llm.invoke([
-        SystemMessage(content=system_msg),
-        HumanMessage(content=user_msg),
-    ])
-
-    raw = response.content
-    cleaned = clean_sql(raw)
-    if not cleaned:
-        print(f"  RAW (uncleaned): {repr(raw)[:300]}")
-
-    return cleaned
+def open_db():
+    """Read-only: generated SQL can never change the database."""
+    return sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True)
 
 
 def run_sql(conn, sql):
-    """Run SQL on the DB. Returns a DataFrame, or None if it errored."""
+    """Returns (DataFrame, "") or (None, error message)."""
+    deadline = time.monotonic() + SQL_TIMEOUT_S
+    conn.set_progress_handler(lambda: time.monotonic() > deadline, 100_000)
     try:
-        return pd.read_sql_query(sql, conn)
-    except Exception:
-        return None
+        return pd.read_sql_query(sql, conn), ""
+    except Exception as e:
+        return None, str(e)[-300:]
+    finally:
+        conn.set_progress_handler(None, 0)
 
 
 def gold_result_to_df(gold_result_json):
-    """Rebuild the gold result DataFrame from the stored JSON."""
+    """Rebuild the reference result from the stored JSON."""
     obj = json.loads(gold_result_json)
     return pd.DataFrame(obj["rows"], columns=obj["columns"])
 
 
-# ---------- the main flow ----------
-def run_eval():
-    schema = load_schema()
-    golden = load_golden()
-    conn = sqlite3.connect(DB_PATH)
+def is_true(value):
+    return str(value).strip().upper() == "TRUE"
 
-    all_rows = []
-    scoreboard = {}
 
-    for name, slug in MODELS:
-        print(f"\n{'='*60}\nMODEL: {name}  ({slug})\n{'='*60}")
-        llm = make_llm(slug)          # 1. load the model
-        correct = 0
+def evaluate_question(client, model_id, schema, conn, g):
+    row = dict.fromkeys(COLUMNS)
+    row.update(id=g["id"], difficulty=g["difficulty"], correct=False)
+    messages = [
+        {"role": "system", "content": SYSTEM_MSG},
+        {"role": "user", "content": f"Schema:\n{schema}\n\nQuestion: {g['question']}\n\nSQL:"},
+    ]
+    start = time.monotonic()
+    try:
+        reply = ask(client, model_id, messages)
+    except SpendLimitReached:
+        raise
+    except Exception as e:
+        row.update(reason="gen_error", error=str(e)[:300])
+        return row
+    row["seconds"] = round(time.monotonic() - start, 2)
+    row["sql"] = clean_sql(reply.pop("text"))
+    row.update(reply)
 
-        for _, g in golden.iterrows():
-            qid = g["id"]
-            question = g["question"]
-            order_sensitive = str(g["order_sensitive"]).upper() == "TRUE"
-            gold_df = gold_result_to_df(g["gold_result_json"])
+    if row["finish_reason"] == "length":
+        row["reason"] = "cut_off"
+    elif not row["sql"]:
+        row["reason"] = "no_sql"
+    else:
+        gen_df, row["error"] = run_sql(conn, row["sql"])
+        row.update(evaluate_one(gold_result_to_df(g["gold_result_json"]), gen_df,
+                                is_true(g["order_sensitive"]), is_true(g["accept_any_row"])))
+    return row
 
-            # 2. generate SQL
-            try:
-                sql = generate_sql(question, schema, llm)
-            except Exception as e:
-                print(f"  #{qid:2} [{g['difficulty']:6}] GEN-ERROR: {e}")
-                all_rows.append(dict(model=name, id=qid, difficulty=g["difficulty"],
-                                     correct=False, reason="gen_error", sql=""))
+
+def save_row(path, row):
+    with _write_lock:
+        pd.DataFrame([row], columns=COLUMNS).to_csv(
+            path, mode="a", header=not path.exists(), index=False, encoding="utf-8")
+
+
+def run_model(name, model_id, golden, schema, path, done):
+    client = make_client(model_id)
+    conn = open_db()
+    try:
+        for g in golden.to_dict("records"):
+            if (name, g["id"]) in done:
                 continue
+            try:
+                row = evaluate_question(client, model_id, schema, conn, g)
+            except SpendLimitReached as e:
+                print(f"{name}: STOPPED at question {g['id']} - {e}")
+                return
+            row["model"] = name
+            save_row(path, row)
+            mark = "OK" if row["correct"] else "XX"
+            print(f"{name:17s} #{g['id']:<2} [{g['difficulty']:6}] {mark} {row['reason']}", flush=True)
+    finally:
+        conn.close()
 
-            # 3. run on DB
-            gen_df = run_sql(conn, sql)
 
-            # 4. evaluate
-            verdict = evaluate_one(gold_df, gen_df, order_sensitive)
-            if verdict["correct"]:
-                correct += 1
+def print_scoreboard(path, models, n_questions):
+    df = pd.read_csv(path)
+    print(f"\n{'Model':18s}{'Correct':>9s}{'Accuracy':>10s}{'No answer':>11s}{'Avg sec':>9s}{'Cost USD':>10s}")
+    for name, _ in models:
+        d = df[df["model"] == name]
+        if len(d) < n_questions:
+            print(f"{name:18s}  incomplete: {len(d)} of {n_questions} questions")
+            continue
+        correct = int(d["correct"].sum())
+        no_answer = int(d["reason"].isin(["gen_error", "cut_off", "no_sql"]).sum())
+        print(f"{name:18s}{f'{correct}/{len(d)}':>9s}{100 * correct / len(d):>9.1f}%"
+              f"{no_answer:>11d}{d['seconds'].mean():>9.1f}{d['cost_usd'].sum():>10.4f}")
+    print(f"\nEstimated spend this month: ${month_spend():.4f} of ${LIMIT:.2f}")
+    print(f"Details: {path}")
 
-            mark = "OK " if verdict["correct"] else "XX "
-            print(f"  #{qid:2} [{g['difficulty']:6}] {mark} {verdict['reason']}")
-            all_rows.append(dict(model=name, id=qid, difficulty=g["difficulty"],
-                                 correct=verdict["correct"], reason=verdict["reason"],
-                                 sql=sql))
 
-        total = len(golden)
-        scoreboard[name] = correct
-        print(f"\n  SCORE: {correct}/{total} = {100*correct/total:.1f}%")
+def main():
+    p = argparse.ArgumentParser(description="Text-to-SQL evaluation on Amazon Bedrock")
+    p.add_argument("--limit", type=int, help="only the first N questions")
+    p.add_argument("--model", help="only models whose name contains this text")
+    p.add_argument("--resume", type=Path, help="results file to continue")
+    args = p.parse_args()
 
-    conn.close()
+    models = models_from_env()
+    if args.model:
+        models = [m for m in models if args.model.lower() in m[0].lower()]
+        if not models:
+            raise SystemExit(f"No model in .env matches '{args.model}'.")
+    golden = pd.read_csv(GOLDEN_PATH)
+    if args.limit:
+        golden = golden.head(args.limit)
+    schema = SCHEMA_PATH.read_text(encoding="utf-8").strip()
 
-    # 5. log final scores
-    print(f"\n{'='*60}\nFINAL SCOREBOARD (execution accuracy)\n{'='*60}")
-    total = len(golden)
-    for name, _ in MODELS:
-        c = scoreboard[name]
-        print(f"  {name:18s} {c:2}/{total}  = {100*c/total:5.1f}%")
+    done = set()
+    if args.resume:
+        path = args.resume
+        previous = pd.read_csv(path)
+        previous = previous[previous["reason"] != "gen_error"]  # retry failed calls
+        previous.to_csv(path, index=False, encoding="utf-8")
+        done = set(zip(previous["model"], previous["id"]))
+    else:
+        RESULTS_DIR.mkdir(exist_ok=True)
+        path = RESULTS_DIR / f"bedrock_{datetime.now():%Y%m%d_%H%M%S}.csv"
 
-    pd.DataFrame(all_rows).to_csv(RESULTS_PATH, index=False)
-    print(f"\nDetailed results saved -> {RESULTS_PATH}")
+    # One thread per model; each model still answers its questions one at a time.
+    with ThreadPoolExecutor(len(models)) as pool:
+        jobs = [pool.submit(run_model, name, model_id, golden, schema, path, done)
+                for name, model_id in models]
+        for job in jobs:
+            job.result()
+    if path.exists():
+        print_scoreboard(path, models, len(golden))
 
 
 if __name__ == "__main__":
-    if not API_KEY:
-        print("Missing OPENROUTER_API_KEY - add it to your .env file")
-    else:
-        run_eval()
+    main()

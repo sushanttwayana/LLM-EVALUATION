@@ -1,17 +1,18 @@
 """
-Builds golden_hard.csv from the 20-question HARD-tier set.
-Separate from make_golden_csv.py so your 30-question golden_dataset.csv is untouched.
+Builds golden_dataset.csv (the file main.py reads) from golden_dataset_generator.py.
 
-Run:  python3 make_hard_csv.py
-Output: golden_hard.csv
+Run:  python make_golden_dataset.py
 """
 import csv, json, sqlite3
-from golden_dataset_generator import GOLDEN          # <-- reads the HARD generator
+from golden_dataset_generator import GOLDEN
 
 DB = "ipl_2021_2024.db"
 
-# Only #12 (top team per season, ordered) is row-order-sensitive in the hard set.
-ORDER_SENSITIVE_IDS = {12}
+# #12 and #25 ask for one row per season, ordered by season.
+ORDER_SENSITIVE_IDS = {12, 25}
+
+# These are tied: the reference lists every tied row and any of them is accepted.
+ACCEPT_ANY_ROW_IDS = {19, 21, 22}
 
 conn = sqlite3.connect(DB); cur = conn.cursor()
 
@@ -30,12 +31,13 @@ for g in GOLDEN:
                                        ensure_ascii=False),
         "n_rows": len(data),
         "order_sensitive": str(g["id"] in ORDER_SENSITIVE_IDS).upper(),
+        "accept_any_row": str(g["id"] in ACCEPT_ANY_ROW_IDS).upper(),
     })
 conn.close()
 
-with open("golden_hard.csv", "w", newline="", encoding="utf-8") as f:  # <-- different output
+with open("golden_dataset.csv", "w", newline="", encoding="utf-8") as f:
     w = csv.DictWriter(f, fieldnames=["id","difficulty","question","gold_sql",
-                                      "gold_result_json","n_rows","order_sensitive"])
+                                      "gold_result_json","n_rows","order_sensitive","accept_any_row"])
     w.writeheader(); w.writerows(rows_out)
 
-print(f"Wrote golden_hard.csv with {len(rows_out)} rows")
+print(f"Wrote golden_dataset.csv with {len(rows_out)} rows")

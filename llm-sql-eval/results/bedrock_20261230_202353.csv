@@ -1,0 +1,389 @@
+model,id,difficulty,correct,reason,finish_reason,seconds,tokens_in,tokens_out,cost_usd,error,sql
+gpt-oss-120b,1,hard,True,match,stop,3.47,750,213,0.0002403,,"SELECT 
+    (SELECT SUM(total_runs) FROM deliveries) * 1.0 / 
+    (SELECT COUNT(*) FROM matches) AS average_runs_per_match"
+gpt-oss-120b,2,hard,True,match,stop,1.55,762,337,0.0003165,,"SELECT
+    batter,
+    ROUND(100.0 * SUM(CASE WHEN batsman_runs IN (4, 6) THEN batsman_runs ELSE 0 END) / SUM(batsman_runs), 2) AS boundary_percentage
+FROM deliveries
+GROUP BY batter
+HAVING SUM(batsman_runs) >= 500
+ORDER BY boundary_percentage DESC
+LIMIT 1"
+gpt-oss-120b,3,hard,False,mismatch,stop,2.28,739,293,0.00028665,,"SELECT COUNT(*) AS player_count
+FROM (
+    SELECT d.batter, SUM(d.batsman_runs) AS total_runs
+    FROM deliveries d
+    JOIN matches m ON d.match_id = m.id
+    WHERE m.season IN ('2021', '2022', '2023', '2024')
+    GROUP BY d.batter
+    HAVING total_runs >= 1000
+) AS t"
+gpt-oss-120b,4,hard,True,match,stop,2.45,749,321,0.00030495,,"SELECT bowler, COUNT(*) AS ball_count
+FROM deliveries
+WHERE extras_type IS NULL OR extras_type NOT IN ('wides', 'noballs')
+GROUP BY bowler
+ORDER BY ball_count DESC
+LIMIT 1"
+gpt-oss-120b,5,hard,True,match,stop,1.45,744,181,0.00022019999999999999,,"SELECT d.batter AS batter,
+       SUM(d.batsman_runs) AS runs
+FROM deliveries d
+GROUP BY d.match_id, d.batter
+ORDER BY runs DESC
+LIMIT 1"
+gpt-oss-120b,6,hard,True,match,stop,2.41,770,447,0.0003837,,"SELECT
+    m.winner AS team,
+    COUNT(*) AS wins
+FROM
+    matches m
+JOIN (
+    SELECT
+        match_id,
+        MAX(batting_team) AS first_innings_team
+    FROM
+        deliveries
+    WHERE
+        inning = 1
+    GROUP BY
+        match_id
+) f ON m.id = f.match_id
+WHERE
+    m.winner IS NOT NULL
+    AND m.winner <> f.first_innings_team
+GROUP BY
+    m.winner
+ORDER BY
+    wins DESC
+LIMIT 1"
+gpt-oss-120b,7,hard,True,match,stop,0.88,746,98,0.0001707,,"SELECT SUM(total_runs) AS total_powerplay_runs
+FROM deliveries
+WHERE over BETWEEN 0 AND 5"
+gpt-oss-120b,8,hard,True,match,stop,0.97,749,196,0.00022994999999999998,,"SELECT batter AS batter,
+       SUM(batsman_runs) AS runs
+FROM deliveries
+WHERE over BETWEEN 15 AND 19
+GROUP BY batter
+ORDER BY runs DESC
+LIMIT 1"
+gpt-oss-120b,9,brutal,False,mismatch,stop,2.16,769,515,0.00042435000000000004,,"WITH batter_stats AS (
+    SELECT
+        batter,
+        SUM(batsman_runs) AS runs,
+        SUM(CASE WHEN extras_type IS NULL OR extras_type NOT IN ('wides', 'noballs') THEN 1 ELSE 0 END) AS legal_balls
+    FROM deliveries
+    GROUP BY batter
+    HAVING runs >= 300 AND legal_balls > 0
+)
+SELECT
+    batter,
+    ROUND(runs * 100.0 / legal_balls, 2) AS strike_rate
+FROM batter_stats
+ORDER BY strike_rate DESC
+LIMIT 1"
+gpt-oss-120b,10,brutal,True,match,stop,5.97,792,987,0.0007109999999999999,,"WITH bowler_stats AS (
+  SELECT
+    bowler,
+    SUM(CASE WHEN extras_type NOT IN ('wides','noballs') OR extras_type IS NULL THEN 1 ELSE 0 END) AS legal_balls,
+    SUM(CASE WHEN extras_type IN ('byes','legbyes') THEN 0 ELSE total_runs END) AS runs_conceded
+  FROM deliveries
+  GROUP BY bowler
+)
+SELECT
+  bowler,
+  (runs_conceded * 6.0) / legal_balls AS economy
+FROM bowler_stats
+WHERE legal_balls >= 1000
+ORDER BY economy ASC
+LIMIT 1"
+gpt-oss-120b,11,brutal,True,match,stop,2.41,793,680,0.0005269500000000001,,"WITH bowler_stats AS (
+    SELECT
+        bowler,
+        SUM(CASE WHEN extras_type IN ('byes', 'legbyes') THEN 0 ELSE total_runs END) AS runs_conceded,
+        SUM(CASE WHEN is_wicket = 1
+                 AND dismissal_kind NOT IN ('run out', 'retired hurt', 'retired out', 'obstructing the field')
+                 THEN 1 ELSE 0 END) AS wickets
+    FROM deliveries
+    GROUP BY bowler
+    HAVING wickets >= 30
+)
+SELECT
+    bowler,
+    runs_conceded * 1.0 / wickets AS bowling_average
+FROM bowler_stats
+ORDER BY bowling_average ASC
+LIMIT 1"
+gpt-oss-120b,12,brutal,True,match,stop,1.36,752,363,0.00033059999999999996,,"WITH team_runs AS (
+    SELECT
+        m.season,
+        d.batting_team AS team,
+        SUM(d.total_runs) AS runs
+    FROM deliveries d
+    JOIN matches m ON d.match_id = m.id
+    GROUP BY m.season, d.batting_team
+),
+ranked AS (
+    SELECT
+        season,
+        team,
+        runs,
+        ROW_NUMBER() OVER (PARTITION BY season ORDER BY runs DESC) AS rn
+    FROM team_runs
+)
+SELECT season, team, runs
+FROM ranked
+WHERE rn = 1
+ORDER BY season"
+gpt-oss-120b,13,brutal,True,match,stop,2.16,760,272,0.00027719999999999996,,"SELECT d.batter AS batter,
+       SUM(d.batsman_runs) * 1.0 / COUNT(DISTINCT d.match_id) AS average_runs_per_match
+FROM deliveries d
+GROUP BY d.batter
+HAVING COUNT(DISTINCT d.match_id) >= 30
+ORDER BY average_runs_per_match DESC
+LIMIT 1"
+gpt-oss-120b,14,brutal,True,match,stop,3.72,756,591,0.00046799999999999994,,"WITH second_innings AS (
+    SELECT
+        d.match_id,
+        SUM(d.total_runs) AS second_total
+    FROM deliveries d
+    WHERE d.inning = 2
+    GROUP BY d.match_id
+),
+batting_second AS (
+    SELECT
+        m.id,
+        m.winner,
+        CASE
+            WHEN m.toss_decision = 'bat' THEN
+                CASE
+                    WHEN m.toss_winner = m.team1 THEN m.team2
+                    ELSE m.team1
+                END
+            ELSE m.toss_winner
+        END AS batting_second_team
+    FROM matches m
+)
+SELECT
+    b.winner AS winning_team,
+    s.second_total AS runs
+FROM second_innings s
+JOIN batting_second b ON s.match_id = b.id
+WHERE b.winner = b.batting_second_team
+ORDER BY s.second_total DESC
+LIMIT 1"
+gpt-oss-120b,15,brutal,True,match,stop,2.25,768,273,0.000279,,"SELECT
+    bowler,
+    COUNT(*) AS wickets
+FROM
+    deliveries
+WHERE
+    over BETWEEN 15 AND 19
+    AND is_wicket = 1
+    AND dismissal_kind NOT IN ('run out', 'retired hurt', 'retired out', 'obstructing the field')
+GROUP BY
+    bowler
+ORDER BY
+    wickets DESC
+LIMIT 1"
+gpt-oss-120b,16,brutal,False,sql_error,stop,2.48,770,316,0.00030510000000000004,"Execution failed on sql 'SELECT d.batter AS batter,
+       COUNT(*) AS balls_faced
+FROM deliveries d
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM deliveries d2
+    WHERE d2.player_dismissed = d.batter
+)
+GROUP BY d.batter
+ORDER BY balls_faced DESC
+LIMIT 1': interrupted","SELECT d.batter AS batter,
+       COUNT(*) AS balls_faced
+FROM deliveries d
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM deliveries d2
+    WHERE d2.player_dismissed = d.batter
+)
+GROUP BY d.batter
+ORDER BY balls_faced DESC
+LIMIT 1"
+gpt-oss-120b,17,brutal,True,match,stop,2.98,750,253,0.0002643,,"SELECT ROUND(100.0 * SUM(CASE WHEN winner = toss_winner AND toss_decision = 'field' THEN 1 ELSE 0 END) / COUNT(*), 2) AS percentage
+FROM matches"
+gpt-oss-120b,18,brutal,False,mismatch,stop,3.2,756,554,0.00044579999999999994,,"WITH season_matches AS (
+  SELECT *
+  FROM matches
+  WHERE season = '2023' AND result != 'no result' AND winner IS NOT NULL
+),
+team_matches AS (
+  SELECT team, COUNT(*) AS total_matches
+  FROM (
+    SELECT team1 AS team FROM season_matches
+    UNION ALL
+    SELECT team2 FROM season_matches
+  )
+  GROUP BY team
+),
+team_wins AS (
+  SELECT winner AS team, COUNT(*) AS wins
+  FROM season_matches
+  GROUP BY winner
+)
+SELECT tm.team,
+       ROUND(CAST(tw.wins AS REAL) * 100.0 / tm.total_matches, 2) AS win_percentage
+FROM team_matches tm
+JOIN team_wins tw ON tm.team = tw.team
+WHERE tm.total_matches >= 5
+ORDER BY win_percentage DESC
+LIMIT 1"
+gpt-oss-120b,19,brutal,True,match,stop,1.91,774,419,0.0003675,,"SELECT d.bowler,
+       d.batter,
+       COUNT(*) AS dismissals
+FROM deliveries d
+WHERE d.is_wicket = 1
+  AND d.dismissal_kind IS NOT NULL
+  AND d.dismissal_kind NOT IN ('run out', 'retired hurt', 'retired out', 'obstructing the field')
+GROUP BY d.bowler, d.batter
+ORDER BY dismissals DESC
+LIMIT 1"
+gpt-oss-120b,20,brutal,True,match,stop,4.09,751,734,0.0005530499999999999,,"SELECT AVG(first_innings_total) AS avg_first_innings_total
+FROM (
+    SELECT d.match_id,
+           SUM(CASE WHEN d.inning = 1 THEN d.total_runs ELSE 0 END) AS first_innings_total,
+           MAX(CASE WHEN d.inning = 1 THEN d.batting_team END) AS first_innings_team,
+           MAX(CASE WHEN d.inning = 2 THEN d.batting_team END) AS second_innings_team
+    FROM deliveries d
+    GROUP BY d.match_id
+) fi
+JOIN matches m ON m.id = fi.match_id
+WHERE m.winner = fi.second_innings_team"
+gpt-oss-120b,21,expert,True,match,stop,5.58,800,977,0.0007061999999999999,,"WITH team_matches AS (
+    SELECT
+        season,
+        date,
+        id,
+        team1 AS team,
+        CASE WHEN winner = team1 THEN 1 ELSE 0 END AS win
+    FROM matches
+    UNION ALL
+    SELECT
+        season,
+        date,
+        id,
+        team2 AS team,
+        CASE WHEN winner = team2 THEN 1 ELSE 0 END AS win
+    FROM matches
+),
+streak_groups AS (
+    SELECT
+        season,
+        team,
+        win,
+        date,
+        SUM(CASE WHEN win = 0 THEN 1 ELSE 0 END) OVER (
+            PARTITION BY season, team
+            ORDER BY date
+            ROWS UNBOUNDED PRECEDING
+        ) AS grp
+    FROM team_matches
+),
+streak_lengths AS (
+    SELECT
+        season,
+        team,
+        grp,
+        COUNT(*) AS streak_len
+    FROM streak_groups
+    WHERE win = 1
+    GROUP BY season, team, grp
+)
+SELECT
+    team,
+    season,
+    MAX(streak_len) AS longest_streak
+FROM streak_lengths
+GROUP BY season, team
+ORDER BY longest_streak DESC
+LIMIT 1"
+gpt-oss-120b,22,expert,True,match,stop,3.55,800,856,0.0006336,,"WITH pair_runs AS (
+  SELECT
+    d.match_id,
+    d.inning,
+    CASE WHEN d.batter < d.non_striker THEN d.batter ELSE d.non_striker END AS player1,
+    CASE WHEN d.batter < d.non_striker THEN d.non_striker ELSE d.batter END AS player2,
+    SUM(d.total_runs) AS runs
+  FROM deliveries d
+  WHERE d.batter IS NOT NULL
+    AND d.non_striker IS NOT NULL
+    AND d.batter <> d.non_striker
+  GROUP BY d.match_id, d.inning, player1, player2
+)
+SELECT player1, player2, runs
+FROM pair_runs
+ORDER BY runs DESC
+LIMIT 1"
+gpt-oss-120b,23,expert,False,mismatch,stop,8.31,802,927,0.0006764999999999999,,"SELECT COUNT(*) AS maiden_overs
+FROM (
+    SELECT
+        match_id,
+        inning,
+        over,
+        COUNT(DISTINCT bowler) AS bowler_cnt,
+        SUM(batsman_runs) AS bat_runs,
+        SUM(CASE WHEN extras_type IN ('wides', 'noballs') THEN extra_runs ELSE 0 END) AS extra_conceded,
+        SUM(CASE WHEN extras_type NOT IN ('wides', 'noballs') THEN 1 ELSE 0 END) AS legal_balls
+    FROM deliveries
+    WHERE inning IN (1, 2)
+    GROUP BY match_id, inning, over
+    HAVING
+        bowler_cnt = 1
+        AND (bat_runs + extra_conceded) = 0
+        AND legal_balls >= 6
+) AS t"
+gpt-oss-120b,24,expert,True,match,stop,6.75,793,1041,0.0007435499999999999,,"WITH batter_match_runs AS (
+    SELECT d.batter,
+           m.id AS match_id,
+           m.date,
+           SUM(d.batsman_runs) AS runs_in_match
+    FROM deliveries d
+    JOIN matches m ON d.match_id = m.id
+    GROUP BY d.batter, m.id
+),
+batter_cum AS (
+    SELECT batter,
+           match_id,
+           date,
+           runs_in_match,
+           SUM(runs_in_match) OVER (PARTITION BY batter ORDER BY date
+                                    ROWS UNBOUNDED PRECEDING) AS cum_runs,
+           ROW_NUMBER() OVER (PARTITION BY batter ORDER BY date) AS match_seq
+    FROM batter_match_runs
+),
+first_reach AS (
+    SELECT batter,
+           MIN(match_seq) AS matches_needed
+    FROM batter_cum
+    WHERE cum_runs >= 1000
+    GROUP BY batter
+)
+SELECT batter, matches_needed
+FROM first_reach
+ORDER BY matches_needed ASC
+LIMIT 1"
+gpt-oss-120b,25,expert,True,match,stop,2.33,776,530,0.0004344,,"WITH batter_season AS (
+    SELECT
+        m.season,
+        d.batter,
+        SUM(d.batsman_runs) AS total_runs,
+        RANK() OVER (PARTITION BY m.season ORDER BY SUM(d.batsman_runs) DESC) AS rnk
+    FROM deliveries d
+    JOIN matches m ON d.match_id = m.id
+    GROUP BY m.season, d.batter
+)
+SELECT
+    bs.season,
+    bs.batter,
+    bs.total_runs,
+    (bs.total_runs - COALESCE(sec.total_runs, 0)) AS lead
+FROM batter_season bs
+LEFT JOIN batter_season sec
+    ON bs.season = sec.season AND sec.rnk = 2
+WHERE bs.rnk = 1
+ORDER BY bs.season"
