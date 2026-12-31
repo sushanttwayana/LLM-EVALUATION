@@ -12,9 +12,12 @@ Usage:
   python main.py                          all models in .env, all questions
   python main.py --limit 2                quick check with the first 2 questions
   python main.py --model qwen             only models whose name contains "qwen"
+  python main.py --new                    the 10 new questions (new_questions.csv)
   python main.py --resume results/X.csv   continue an interrupted run
+                                          (add --new if it was a --new run)
 
 Each run writes a new file: results/bedrock_<date>_<time>.csv
+(with --new: results/new_<date>_<time>.csv)
 """
 import argparse
 import json
@@ -35,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 DB_PATH = HERE / "ipl_2021_2024.db"
 SCHEMA_PATH = HERE / "schema.sql"
 GOLDEN_PATH = HERE / "golden_dataset.csv"
+NEW_PATH = HERE / "new_questions.csv"
 RESULTS_DIR = HERE / "results"
 SQL_TIMEOUT_S = 30
 
@@ -44,10 +48,24 @@ COLUMNS = ["model", "id", "difficulty", "correct", "reason", "finish_reason", "s
 SYSTEM_MSG = (
     "You are a text-to-SQL generator. Given a database schema and a question, "
     "return a single SQL query that answers it. Use SQLite syntax. "
-    "Return only the SQL query."
+    "Return only the SQL query.\n\n"
+    "Rules:\n"
+    "1. extras_type is NULL on every ball without extras. A plain != or NOT IN silently "
+    "drops those balls. To exclude some extras, write "
+    "(extras_type IS NULL OR extras_type NOT IN (...)).\n"
+    "2. Never give a calculated column the same name as an existing table column. "
+    "For example, do not name a sum total_runs; use a new name such as sum_runs."
 )
 
 _write_lock = threading.Lock()
+
+
+def build_messages(schema, question):
+    """The prompt. Shared with app.py, so the app uses exactly what was evaluated."""
+    return [
+        {"role": "system", "content": SYSTEM_MSG},
+        {"role": "user", "content": f"Schema:\n{schema}\n\nQuestion: {question}\n\nSQL:"},
+    ]
 
 
 def clean_sql(raw):
@@ -70,11 +88,13 @@ def open_db():
     return sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True)
 
 
-def run_sql(conn, sql):
-    """Returns (DataFrame, "") or (None, error message)."""
+def run_sql(conn, sql, max_rows=None):
+    """Returns (DataFrame, "") or (None, error message). max_rows=None means all rows."""
     deadline = time.monotonic() + SQL_TIMEOUT_S
     conn.set_progress_handler(lambda: time.monotonic() > deadline, 100_000)
     try:
+        if max_rows:
+            return next(pd.read_sql_query(sql, conn, chunksize=max_rows)), ""
         return pd.read_sql_query(sql, conn), ""
     except Exception as e:
         return None, str(e)[-300:]
@@ -95,10 +115,7 @@ def is_true(value):
 def evaluate_question(client, model_id, schema, conn, g):
     row = dict.fromkeys(COLUMNS)
     row.update(id=g["id"], difficulty=g["difficulty"], correct=False)
-    messages = [
-        {"role": "system", "content": SYSTEM_MSG},
-        {"role": "user", "content": f"Schema:\n{schema}\n\nQuestion: {g['question']}\n\nSQL:"},
-    ]
+    messages = build_messages(schema, g["question"])
     start = time.monotonic()
     try:
         reply = ask(client, model_id, messages)
@@ -168,6 +185,7 @@ def main():
     p = argparse.ArgumentParser(description="Text-to-SQL evaluation on Amazon Bedrock")
     p.add_argument("--limit", type=int, help="only the first N questions")
     p.add_argument("--model", help="only models whose name contains this text")
+    p.add_argument("--new", action="store_true", help="use the 10 new questions")
     p.add_argument("--resume", type=Path, help="results file to continue")
     args = p.parse_args()
 
@@ -176,7 +194,7 @@ def main():
         models = [m for m in models if args.model.lower() in m[0].lower()]
         if not models:
             raise SystemExit(f"No model in .env matches '{args.model}'.")
-    golden = pd.read_csv(GOLDEN_PATH)
+    golden = pd.read_csv(NEW_PATH if args.new else GOLDEN_PATH)
     if args.limit:
         golden = golden.head(args.limit)
     schema = SCHEMA_PATH.read_text(encoding="utf-8").strip()
@@ -190,7 +208,8 @@ def main():
         done = set(zip(previous["model"], previous["id"]))
     else:
         RESULTS_DIR.mkdir(exist_ok=True)
-        path = RESULTS_DIR / f"bedrock_{datetime.now():%Y%m%d_%H%M%S}.csv"
+        prefix = "new" if args.new else "bedrock"
+        path = RESULTS_DIR / f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv"
 
     # One thread per model; each model still answers its questions one at a time.
     with ThreadPoolExecutor(len(models)) as pool:

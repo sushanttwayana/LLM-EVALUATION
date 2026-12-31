@@ -1,0 +1,42 @@
+SYSTEM:
+
+You are a text-to-SQL generator. Given a database schema and a
+question, return a single SQL query that answers it. Use SQLite
+syntax. Return only the SQL query.
+
+USER:
+Schema:
+CREATE TABLE "matches" (
+"id" INTEGER, "season" TEXT, "city" TEXT, "date" TIMESTAMP,
+"match_type" TEXT, "player_of_match" TEXT, "venue" TEXT,
+"team1" TEXT, "team2" TEXT, "toss_winner" TEXT, ... );
+CREATE TABLE "deliveries" (
+"match_id" INTEGER, "inning" INTEGER, "batting_team" TEXT,
+"over" INTEGER, "ball" INTEGER, "batter" TEXT, "bowler" TEXT,
+"batsman_runs" INTEGER, "is_wicket" INTEGER, ... );
+
+
+===============================================================================
+Question: Which bowler has the best economy rate among bowlers
+who bowled at least 500 legal balls? ..
+
+SQL:
+ 
+ SELECT()
+       bowler,
+       ROUND(
+           6.0 * SUM(CASE WHEN extras_type IN ('byes', 'legbyes')
+                          THEN batsman_runs
+                          ELSE total_runs END)
+           / SUM(CASE WHEN COALESCE(extras_type, '') NOT IN ('wides', 'noballs')
+                      THEN 1 ELSE 0 END)
+       , 2) AS economy_rate,
+       SUM(CASE WHEN COALESCE(extras_type, '') NOT IN ('wides', 'noballs')
+                THEN 1 ELSE 0 END) AS legal_balls
+   FROM deliveries
+   GROUP BY bowler
+   HAVING legal_balls >= 500
+   ORDER BY 6.0 * SUM(CASE WHEN extras_type IN ('byes', 'legbyes')
+                           THEN batsman_runs
+                           ELSE total_runs END) / legal_balls ASC
+   LIMIT 1;

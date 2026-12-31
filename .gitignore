@@ -1,0 +1,12 @@
+# Secrets
+.env
+
+# Local spending record
+llm_spend.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+myenv/
